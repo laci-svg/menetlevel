@@ -3998,6 +3998,14 @@ window.downloadAllOverlimitPDFsZip = async function() {
 
     const sortedDates = Object.keys(dateGroups).sort((a, b) => new Date(b) - new Date(a));
 
+    // Sofőrönkénti összesített címszám és napi átlag a jelenleg megjelenített lezárt műszakokból.
+    const driverShiftIds = new Set(driverShifts.map(sh => String(sh.id)));
+    const driverTrips = allTrips.filter(t => driverShiftIds.has(String(t.shiftId)));
+    // A sofőrlista összesített címszáma és napi átlaga kizárólag a munkautakat számolja.
+    const driverWorkTripCount = driverTrips.filter(t => t.type === 'work').length;
+    const driverAverageTripsPerDay = sortedDates.length ? (driverWorkTripCount / sortedDates.length) : 0;
+    const driverAverageLabel = driverAverageTripsPerDay.toLocaleString('hu-HU', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
     const datesHtml = sortedDates.map(date => {
       const dayShifts = dateGroups[date];
       const dayShiftIds = new Set(dayShifts.map(sh => String(sh.id)));
@@ -4054,9 +4062,13 @@ window.downloadAllOverlimitPDFsZip = async function() {
     }).join('');
 
     return '<details class="group border border-slate-800 bg-slate-950 rounded-xl overflow-hidden mb-3">' +
-      '<summary class="flex items-center justify-between p-3 cursor-pointer hover:bg-slate-900 transition select-none">' +
+      '<summary class="flex flex-wrap items-center justify-between gap-2 p-3 cursor-pointer hover:bg-slate-900 transition select-none">' +
         '<span class="text-xs font-bold text-slate-200">👤 ' + driverName + '</span>' +
-        '<span class="text-xs font-mono font-bold text-orange-400">' + driverShifts.length + ' műszak</span>' +
+        '<div class="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-[10px]">' +
+          '<span class="font-mono font-bold text-orange-400">' + driverShifts.length + ' műszak</span>' +
+          '<span class="font-semibold text-slate-300">💼 Munkacím összesen: ' + driverWorkTripCount + ' cím</span>' +
+          '<span class="font-bold text-emerald-300">📊 Átlag: ' + driverAverageLabel + ' cím/nap</span>' +
+        '</div>' +
       '</summary>' +
       '<div class="p-3 border-t border-slate-800 bg-slate-900/30 space-y-3">' +
         (canDeleteShift ? 
