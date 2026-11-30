@@ -3063,6 +3063,17 @@ window.saveCarEditModal = async function() {
 
       if (endKm < startKm) return alert("A záró kilométeróra állás nem lehet kisebb a kezdőnél!");
 
+      // Ha az induló és érkező óraállás azonos, kérjünk külön megerősítést.
+      if (startKm === endKm) {
+        const confirmed = confirm(
+          "⚠️ Biztosan ugyanaz az induló és érkező kilométeróra-állás?\\n\\n" +
+          "Induló: " + startKm + " km\\n" +
+          "Érkező: " + endKm + " km\\n\\n" +
+          "Így a rögzített út 0 km lesz."
+        );
+        if (!confirmed) return;
+      }
+
       const calculatedKm = endKm - startKm;
 
       if (calculatedKm > 100 && lastWarnedKmValue !== (startKm + "_" + endKm)) {
