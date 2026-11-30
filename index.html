@@ -418,6 +418,7 @@
 <span class="text-xs text-slate-400 font-bold transition-transform" id="arrow_card_overtime">▼</span>
 </div>
 <div class="hidden p-4 space-y-3 border-t border-slate-800/80" id="content_card_overtime">
+<div class="flex justify-end mb-2"><button type="button" onclick="window.downloadOvertimeTripsZip()" class="text-[11px] font-bold bg-indigo-700 hover:bg-indigo-600 text-white px-3 py-2 rounded-lg border border-indigo-500">📦 Túlórás menetlevelek letöltése (ZIP)</button></div>
 <div class="space-y-2 max-h-[350px] overflow-y-auto pr-1" id="overtimeListContainer"></div>
 </div>
 </div><div class="admin-card bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden shadow-md" id="card_stats">
@@ -1649,7 +1650,14 @@ window.changeClosedShiftsMonth = function(direction) {
       const info = globalSettings.companyInfo || {};
       const rows = [['Cég neve', info.name], ['Cím / székhely', info.address], ['Adószám', info.tax], ['Autómentő / assistance', info.breakdown], ['Egyéb tudnivalók', info.extra]];
       const content = document.getElementById('driverCompanyInfoContent');
-      if (content) content.innerHTML = rows.filter(r => String(r[1] || '').trim()).map(r => '<div class="bg-slate-950 border border-slate-800 rounded-lg p-3"><div class="text-[10px] uppercase tracking-wide text-slate-500 font-bold">' + escapeHtml(r[0]) + '</div><div class="text-sm text-slate-100 whitespace-pre-line mt-1">' + escapeHtml(r[1]) + '</div></div>').join('') || '<p class="text-xs text-slate-400">A céges információkat még nem töltötték fel.</p>';
+      if (content) content.innerHTML = rows.filter(r => String(r[1] || '').trim()).map(r => {
+        const value = String(r[1]).trim();
+        if (r[0] === 'Autómentő / assistance') {
+          const tel = value.replace(/[^+\d]/g, '');
+          return '<div class="bg-slate-950 border border-slate-800 rounded-lg p-3"><div class="text-[10px] uppercase tracking-wide text-slate-500 font-bold">' + escapeHtml(r[0]) + '</div><a href="tel:' + escapeHtml(tel) + '" class="inline-flex items-center gap-2 text-sm font-bold text-sky-300 underline underline-offset-2 mt-1">📞 ' + escapeHtml(value) + '</a></div>';
+        }
+        return '<div class="bg-slate-950 border border-slate-800 rounded-lg p-3"><div class="text-[10px] uppercase tracking-wide text-slate-500 font-bold">' + escapeHtml(r[0]) + '</div><div class="text-sm text-slate-100 whitespace-pre-line mt-1">' + escapeHtml(value) + '</div></div>';
+      }).join('') || '<p class="text-xs text-slate-400">A céges információkat még nem töltötték fel.</p>';
       document.getElementById('driverCompanyInfoModal')?.classList.remove('hidden');
     };
     window.closeDriverCompanyInfo = function() { document.getElementById('driverCompanyInfoModal')?.classList.add('hidden'); };
@@ -3063,6 +3071,17 @@ window.saveCarEditModal = async function() {
 
       if (endKm < startKm) return alert("A záró kilométeróra állás nem lehet kisebb a kezdőnél!");
 
+      // Ha az induló és érkező óraállás azonos, kérjünk külön megerősítést.
+      if (startKm === endKm) {
+        const confirmed = confirm(
+          "⚠️ Biztosan ugyanaz az induló és érkező kilométeróra-állás?\\n\\n" +
+          "Induló: " + startKm + " km\\n" +
+          "Érkező: " + endKm + " km\\n\\n" +
+          "Így a rögzített út 0 km lesz."
+        );
+        if (!confirmed) return;
+      }
+
       const calculatedKm = endKm - startKm;
 
       if (calculatedKm > 100 && lastWarnedKmValue !== (startKm + "_" + endKm)) {
@@ -3979,8 +3998,20 @@ window.downloadAllOverlimitPDFsZip = async function() {
 
     const sortedDates = Object.keys(dateGroups).sort((a, b) => new Date(b) - new Date(a));
 
+    // Sofőrönkénti összesített címszám és napi átlag a jelenleg megjelenített lezárt műszakokból.
+    const driverShiftIds = new Set(driverShifts.map(sh => String(sh.id)));
+    const driverTrips = allTrips.filter(t => driverShiftIds.has(String(t.shiftId)));
+    // A sofőrlista összesített címszáma és napi átlaga kizárólag a munkautakat számolja.
+    const driverWorkTripCount = driverTrips.filter(t => t.type === 'work').length;
+    const driverAverageTripsPerDay = sortedDates.length ? (driverWorkTripCount / sortedDates.length) : 0;
+    const driverAverageLabel = driverAverageTripsPerDay.toLocaleString('hu-HU', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
     const datesHtml = sortedDates.map(date => {
       const dayShifts = dateGroups[date];
+      const dayShiftIds = new Set(dayShifts.map(sh => String(sh.id)));
+      const dayTrips = allTrips.filter(t => dayShiftIds.has(String(t.shiftId)));
+      const privateTripCount = dayTrips.filter(t => t.type === 'private' || t.type === 'privat').length;
+      const workTripCount = dayTrips.length - privateTripCount;
       const dayShiftsHtml = dayShifts.map((shift, idx) => {
         let shiftTrips = sortTripsByKmAscending(allTrips.filter(t => t.shiftId === shift.id));
         const workKmTotal = shiftTrips.filter(t => t.type === 'work').reduce((sum, t) => sum + Number(t.workKm || 0), 0);
@@ -4025,15 +4056,19 @@ window.downloadAllOverlimitPDFsZip = async function() {
       }).join('');
 
       return '<div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3 space-y-2">' +
-        '<div class="flex justify-between items-center border-b border-slate-800 pb-1.5"><span class="text-xs font-extrabold text-orange-400">📅 ' + date + '</span></div>' +
+        '<div class="flex flex-wrap justify-between items-center gap-2 border-b border-slate-800 pb-1.5"><span class="text-xs font-extrabold text-orange-400">📅 ' + date + '</span><span class="text-[10px] font-semibold text-slate-300">💼 Munka: ' + workTripCount + ' cím <span class="text-slate-600">·</span> 🔒 Privát: ' + privateTripCount + ' cím</span></div>' +
         '<div class="space-y-2">' + dayShiftsHtml + '</div>' +
       '</div>';
     }).join('');
 
     return '<details class="group border border-slate-800 bg-slate-950 rounded-xl overflow-hidden mb-3">' +
-      '<summary class="flex items-center justify-between p-3 cursor-pointer hover:bg-slate-900 transition select-none">' +
+      '<summary class="flex flex-wrap items-center justify-between gap-2 p-3 cursor-pointer hover:bg-slate-900 transition select-none">' +
         '<span class="text-xs font-bold text-slate-200">👤 ' + driverName + '</span>' +
-        '<span class="text-xs font-mono font-bold text-orange-400">' + driverShifts.length + ' műszak</span>' +
+        '<div class="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-[10px]">' +
+          '<span class="font-mono font-bold text-orange-400">' + driverShifts.length + ' műszak</span>' +
+          '<span class="font-semibold text-slate-300">💼 Munkacím összesen: ' + driverWorkTripCount + ' cím</span>' +
+          '<span class="font-bold text-emerald-300">📊 Átlag: ' + driverAverageLabel + ' cím/nap</span>' +
+        '</div>' +
       '</summary>' +
       '<div class="p-3 border-t border-slate-800 bg-slate-900/30 space-y-3">' +
         (canDeleteShift ? 
@@ -4866,6 +4901,51 @@ if (document.readyState === 'loading') {
         console.error("Műszak PDF export hiba:", error);
         alert("Nem sikerült elkészíteni a PDF-et: " + (error?.message || error));
       }
+    };
+
+    window.downloadOvertimeTripsZip = async function() {
+      if (!hasActionPermission('download_zip')) return alert('Nincs jogosultságod ZIP-letöltéshez!');
+      if (typeof JSZip === 'undefined') return alert('A ZIP-készítő könyvtár nem töltődött be. Ellenőrizd az internetkapcsolatot, majd frissítsd az oldalt!');
+      if (!window.jspdf || !window.jspdf.jsPDF) return alert('A PDF-készítő könyvtár nem töltődött be. Frissítsd az oldalt, majd próbáld újra.');
+
+      const year = selectedOvertimeMonthDate.getFullYear();
+      const month = selectedOvertimeMonthDate.getMonth();
+      const monthNames = ['Január', 'Február', 'Március', 'Április', 'Május', 'Június', 'Július', 'Augusztus', 'Szeptember', 'Október', 'November', 'December'];
+      const monthKey = year + '-' + String(month + 1).padStart(2, '0');
+      const shifts = (Array.isArray(window.allShifts) ? window.allShifts : allShifts).filter(sh => {
+        const date = String(sh.startDate || sh.endDate || '');
+        return sh.status === 'closed' && Number(sh.overtimeHours) > 0 && (allMonthsView.overtime || date.startsWith(monthKey));
+      });
+      const trips = Array.isArray(window.allTrips) ? window.allTrips : allTrips;
+      const zip = new JSZip();
+      const folderName = 'Tuloras_menetlevelek_' + (allMonthsView.overtime ? 'osszes_honap' : year + '_' + monthNames[month]);
+      const folder = zip.folder(folderName);
+      let pdfCount = 0;
+
+      for (const shift of shifts) {
+        const shiftTrips = trips.filter(t => String(t.shiftId) === String(shift.id));
+        if (!shiftTrips.length) continue;
+        const email = shift.driverEmail || shift.userEmail || shift.email || 'sofor';
+        const driverName = typeof getUsernameFromEmail === 'function' ? getUsernameFromEmail(email) : email;
+        const safe = value => String(value || '').replace(/[^a-z0-9_-]/gi, '_');
+        const date = String(shift.startDate || shift.endDate || 'datum').replace(/[^0-9-]/g, '');
+        const filename = 'tuloras_menetlevel_' + safe(driverName) + '_' + safe(shift.carPlate || 'auto') + '_' + date + '.pdf';
+        const subtitle = 'Sofőr: ' + driverName + ' | Autó: ' + (shift.carPlate || '-') + ' | Dátum: ' + date + ' | Túlóra: ' + shift.overtimeHours + ' óra';
+        const pdfData = generatePDFForTrips(shiftTrips, 'Túlórás műszak menetlevele (munka + privát)', subtitle, filename, 'all', true);
+        folder.file(filename, pdfData);
+        pdfCount++;
+      }
+      if (!pdfCount) return alert('A kiválasztott időszakban nincs olyan túlórás lezárt műszak, amelyhez menetlevél is tartozik.');
+      const blob = await zip.generateAsync({ type: 'blob' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = folderName + '.zip';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      alert(pdfCount + ' db túlórás menetlevél került a ZIP-fájlba.');
     };
 
     function generatePDFForTrips(tripsArray, title, subtitle, filename, pdfType = 'all', returnArrayBuffer = false) {
