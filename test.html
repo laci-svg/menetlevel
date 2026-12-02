@@ -1498,6 +1498,22 @@ window.changeClosedShiftsMonth = function(direction) {
         isAdminMode = false;
       }
       if (typeof window.renderRoleUI === 'function') window.renderRoleUI();
+      // Szerepváltáskor újraindítjuk a figyelőket, hogy az admin nézet ne
+      // a korábban sofőr módban indított, szűrt adatfolyamot használja.
+      if (currentUser) {
+        stopAllFirestoreListeners();
+        listenToGlobalSettings();
+        listenToCars();
+        listenToTrips();
+        if (isAdminMode) {
+          listenToUsers();
+          listenToAdminWall();
+        }
+        listenToShifts();
+        listenToAnnouncements();
+        listenToAssignments();
+        loadSosPhoneNumbers();
+      }
     };
     
     function applyAdminState() {
@@ -2066,7 +2082,7 @@ document.getElementById('modalAnnouncementConfirmBtn')?.addEventListener('click'
     }
 
     function listenToShifts() {
-      trackedOnSnapshot(isAdminMode ? collection(db, "shifts") : query(collection(db, "shifts"), where("driverUid", "==", currentUser.uid)), (snapshot) => {
+      trackedOnSnapshot(collection(db, "shifts"), (snapshot) => {
         allShifts = snapshot.docs.map(d => Object.assign({ id: d.id }, d.data()));
         activeShift = allShifts.find(s => s.driverUid === currentUser?.uid && s.status === "active") || null;
         
@@ -3028,7 +3044,7 @@ window.saveCarEditModal = async function() {
     }
 
     function listenToTrips() {
-      trackedOnSnapshot(isAdminMode ? collection(db, "trips") : query(collection(db, "trips"), where("driverUid", "==", currentUser.uid)), (snapshot) => {
+      trackedOnSnapshot(collection(db, "trips"), (snapshot) => {
         window.allTrips = snapshot.docs.map(d => Object.assign({ id: d.id }, d.data()));
         allTrips = window.allTrips;
         renderTripsTable();
@@ -5417,7 +5433,7 @@ function listenToAssignments() {
     renderAdminAssignments();
   }
 
-  trackedOnSnapshot(isAdminMode ? collection(db, "assignments") : query(collection(db, "assignments"), where("driverUid", "==", currentUser.uid)), (snapshot) => {
+  trackedOnSnapshot(collection(db, "assignments"), (snapshot) => {
     allAssignments = snapshot.docs.map(d => Object.assign({ id: d.id }, d.data()));
     
     if (isAdminMode) {
