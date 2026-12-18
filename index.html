@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 
 <html lang="hu">
@@ -1196,6 +1197,26 @@ window.changeClosedShiftsMonth = function(direction) {
     let allAdminWallPosts = [];
     let globalSettings = { vignetteAlertDays: 4 };
 
+    // Szerepkörönként újraindítható Firestore-figyelők.
+    const roleListenerUnsubs = {};
+    function replaceRoleListener(key, unsubscribe) {
+      if (typeof roleListenerUnsubs[key] === 'function') roleListenerUnsubs[key]();
+      roleListenerUnsubs[key] = unsubscribe;
+    }
+    function stopRoleListener(key) {
+      if (typeof roleListenerUnsubs[key] === 'function') roleListenerUnsubs[key]();
+      delete roleListenerUnsubs[key];
+    }
+    function refreshRoleScopedListeners() {
+      if (!currentUser) return;
+      listenToShifts();
+      listenToTrips();
+      listenToAssignments();
+      listenToAnnouncements();
+      listenToUsers();
+      listenToAdminWall();
+    }
+
     let activeShift = null;
     let isAdminMode = false;
     let selectedCarForModal = null;
@@ -1498,6 +1519,7 @@ window.changeClosedShiftsMonth = function(direction) {
         isAdminMode = false;
       }
       if (typeof window.renderRoleUI === 'function') window.renderRoleUI();
+      refreshRoleScopedListeners();
     };
     
     function applyAdminState() {
@@ -1606,13 +1628,8 @@ window.changeClosedShiftsMonth = function(direction) {
         }
 
         listenToGlobalSettings();
-        listenToCars();
-        listenToTrips();
-        listenToUsers();
-        listenToShifts();
-        listenToAnnouncements();
-        listenToAdminWall();
-        listenToAssignments();
+        listenToCars(); // A teljes flotta megmarad a sofőrök autóválasztásához.
+        refreshRoleScopedListeners();
         loadSosPhoneNumbers();
         } catch (err) {
           console.error("Hitelesítés utáni profilbetöltési hiba:", err);
@@ -1625,6 +1642,7 @@ window.changeClosedShiftsMonth = function(direction) {
           document.getElementById('appScreen')?.classList.add('hidden');
         }
       } else {
+        Object.keys(roleListenerUnsubs).forEach(stopRoleListener);
         currentUser = null;
         currentUserData = null;
         applyUserBackground('');
@@ -1691,10 +1709,12 @@ window.changeClosedShiftsMonth = function(direction) {
     };
 
     function listenToAdminWall() {
-      onSnapshot(collection(db, "admin_wall"), (snapshot) => {
+      stopRoleListener('adminWall');
+      if (!isAdminMode) { allAdminWallPosts = []; return; }
+      replaceRoleListener('adminWall', onSnapshot(collection(db, "admin_wall"), (snapshot) => {
         allAdminWallPosts = snapshot.docs.map(d => Object.assign({ id: d.id }, d.data()));
-        if (isAdminMode) renderAdminWallPosts();
-      }, (error) => reportFirestoreListenerError("admin_wall", error));
+        renderAdminWallPosts();
+      }, (error) => reportFirestoreListenerError("admin_wall", error)));
     }
 
     window.saveAdminWallPost = async function(e) {
@@ -1799,14 +1819,36 @@ window.changeClosedShiftsMonth = function(direction) {
     };
 
     function listenToAnnouncements() {
-      onSnapshot(collection(db, "announcements"), (snapshot) => {
-        allAnnouncements = snapshot.docs.map(d => Object.assign({ id: d.id }, d.data()));
+      stopRoleListener('announcementsAdmin');
+      stopRoleListener('announcementsAll');
+      stopRoleListener('announcementsMine');
+      const publish = () => {
         checkDriverUnreadAnnouncements();
         renderDriverAnnouncementHistory();
-        if (isAdminMode) {
-          renderAdminAnnouncements();
-        }
-      }, (error) => reportFirestoreListenerError("announcements", error));
+        if (isAdminMode) renderAdminAnnouncements();
+      };
+      if (isAdminMode) {
+        replaceRoleListener('announcementsAdmin', onSnapshot(collection(db, "announcements"), (snapshot) => {
+          allAnnouncements = snapshot.docs.map(d => Object.assign({ id: d.id }, d.data()));
+          publish();
+        }, (error) => reportFirestoreListenerError("announcements", error)));
+      } else {
+        // A sofőr csak az általános és a neki címzett közleményeket tölti le.
+        let general = new Map();
+        let personal = new Map();
+        const merge = () => {
+          allAnnouncements = Array.from(new Map([...general, ...personal]).values());
+          publish();
+        };
+        replaceRoleListener('announcementsAll', onSnapshot(query(collection(db, "announcements"), where("targetDrivers", "array-contains", "all")), (snapshot) => {
+          general = new Map(snapshot.docs.map(d => [d.id, Object.assign({ id: d.id }, d.data())]));
+          merge();
+        }, (error) => reportFirestoreListenerError("announcements (általános)", error)));
+        replaceRoleListener('announcementsMine', onSnapshot(query(collection(db, "announcements"), where("targetDrivers", "array-contains", currentUser.uid)), (snapshot) => {
+          personal = new Map(snapshot.docs.map(d => [d.id, Object.assign({ id: d.id }, d.data())]));
+          merge();
+        }, (error) => reportFirestoreListenerError("announcements (saját)", error)));
+      }
     }
 
     function checkDriverUnreadAnnouncements() {
@@ -2044,7 +2086,9 @@ document.getElementById('modalAnnouncementConfirmBtn')?.addEventListener('click'
     }
 
     function listenToShifts() {
-      onSnapshot(collection(db, "shifts"), (snapshot) => {
+      stopRoleListener('shifts');
+      const shiftsQuery = isAdminMode ? collection(db, "shifts") : query(collection(db, "shifts"), where("driverUid", "==", currentUser.uid));
+      replaceRoleListener('shifts', onSnapshot(shiftsQuery, (snapshot) => {
         allShifts = snapshot.docs.map(d => Object.assign({ id: d.id }, d.data()));
         activeShift = allShifts.find(s => s.driverUid === currentUser?.uid && s.status === "active") || null;
         
@@ -2062,7 +2106,7 @@ document.getElementById('modalAnnouncementConfirmBtn')?.addEventListener('click'
           renderShiftHoursCard();
           renderAdminStats();
         }
-      }, (error) => reportFirestoreListenerError("shifts", error));
+      }, (error) => reportFirestoreListenerError("shifts", error)));
     }
 
     function renderDriverStats() {
@@ -2296,7 +2340,9 @@ document.getElementById('modalAnnouncementConfirmBtn')?.addEventListener('click'
     }
 
     function listenToUsers() {
-      onSnapshot(collection(db, "users"), (snapshot) => {
+      stopRoleListener('users');
+      if (!isAdminMode) { allUsers = []; return; }
+      replaceRoleListener('users', onSnapshot(collection(db, "users"), (snapshot) => {
         allUsers = snapshot.docs.map(d => Object.assign({ id: d.id }, d.data()));
         if (currentUser) {
           const myUpdatedUser = allUsers.find(u => u.id === currentUser.uid);
@@ -2328,7 +2374,7 @@ document.getElementById('modalAnnouncementConfirmBtn')?.addEventListener('click'
         const badge = document.getElementById('badge_superAdminSection');
         if (badge) badge.textContent = "Betöltési hiba";
         if (container) container.innerHTML = '<p class="text-xs text-red-200 bg-red-950/50 border border-red-800 rounded-lg p-3">A felhasználók adatai nem tölthetők be a Firebase-ből. A meglévő mentésekhez nem nyúltunk. Részletek: ' + String(error.message || error).replace(/[<>]/g, '') + '</p>';
-      });
+      }));
     }
 
     function populatePdfDriverDropdown() {
@@ -3002,7 +3048,9 @@ window.saveCarEditModal = async function() {
     }
 
     function listenToTrips() {
-      onSnapshot(collection(db, "trips"), (snapshot) => {
+      stopRoleListener('trips');
+      const tripsQuery = isAdminMode ? collection(db, "trips") : query(collection(db, "trips"), where("driverUid", "==", currentUser.uid));
+      replaceRoleListener('trips', onSnapshot(tripsQuery, (snapshot) => {
         window.allTrips = snapshot.docs.map(d => Object.assign({ id: d.id }, d.data()));
         allTrips = window.allTrips;
         renderTripsTable();
@@ -3015,7 +3063,7 @@ window.saveCarEditModal = async function() {
           populatePdfDriverDropdown();
           renderAdminStats();
         }
-      }, (error) => reportFirestoreListenerError("trips", error));
+      }, (error) => reportFirestoreListenerError("trips", error)));
     }
 
     window.renderRoleUI = function() {
@@ -5387,18 +5435,18 @@ window.saveAssignment = async function(e) {
 };
 
 function listenToAssignments() {
-  if (typeof renderAdminAssignments === 'function') {
-    renderAdminAssignments();
-  }
+  stopRoleListener('assignments');
+  if (typeof renderAdminAssignments === 'function' && isAdminMode) renderAdminAssignments();
+  const assignmentsQuery = isAdminMode ? collection(db, "assignments") : query(collection(db, "assignments"), where("driverUid", "==", currentUser.uid));
 
-  onSnapshot(collection(db, "assignments"), (snapshot) => {
+  replaceRoleListener('assignments', onSnapshot(assignmentsQuery, (snapshot) => {
     allAssignments = snapshot.docs.map(d => Object.assign({ id: d.id }, d.data()));
     
     if (isAdminMode) {
       renderAdminAssignments();
     }
     renderDriverAssignments();
-  }, (error) => reportFirestoreListenerError("assignments", error));
+  }, (error) => reportFirestoreListenerError("assignments", error)));
 }
 
 let selectedAssignmentMonthDate = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
