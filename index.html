@@ -3038,7 +3038,7 @@ window.saveCarEditModal = async function() {
         activeCarContainer.classList.add('hidden');
         carSelectContainer.classList.remove('hidden');
 
-        select.innerHTML = '<option value="">-- Válassz autót! --</option>';
+        select.innerHTML = '<option value="">-- Válassz autót a műszakhoz --</option>';
         const availableCars = allCars.filter(c => !c.currentDriverUid && !c.isUnderMaintenance && !c.isInactive);
         availableCars.forEach(car => {
           select.innerHTML += '<option value="' + car.id + '">' + car.plateNumber + ' - ' + (car.model || '') + '</option>';
@@ -3160,10 +3160,42 @@ window.saveCarEditModal = async function() {
         carPlate: activeShift.carPlate || 'Nincs megadva'
       };
 
+      // Új fuvarnál figyelmeztetés, ha az indulási cím és a kezdő km
+      // megegyezik a sofőr legutóbbi elmentett fuvarjának indulási adataival.
+      // A már betöltött allTrips listát használjuk, ezért ez nem indít új Firebase-lekérdezést.
+      if (!editingId) {
+        const previousTrips = (allTrips || []).filter(t =>
+          t && t.driverUid === currentUser.uid && t.id !== editingId &&
+          t.startLocation != null && t.startKm != null
+        );
+        previousTrips.sort((a, b) => {
+          const keyA = String(a.date || '') + ' ' + String(a.time || '');
+          const keyB = String(b.date || '') + ' ' + String(b.time || '');
+          return keyB.localeCompare(keyA);
+        });
+        const previousTrip = previousTrips[0];
+        const normalizeLocation = value => String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('hu-HU');
+        if (previousTrip &&
+            normalizeLocation(tripData.startLocation) !== '' &&
+            normalizeLocation(tripData.startLocation) === normalizeLocation(previousTrip.startLocation) &&
+            Number(tripData.startKm) === Number(previousTrip.startKm)) {
+          const confirmed = confirm(
+            '⚠️ Figyelem!\n\n' +
+            'Az új fuvar indulási címe és kezdő kilométeróra-állása megegyezik az előző fuvar indulási adataival.\n\n' +
+            'Előző indulás: ' + previousTrip.startLocation + ' – ' + previousTrip.startKm + ' km\n' +
+            'Most megadott indulás: ' + tripData.startLocation + ' – ' + tripData.startKm + ' km\n\n' +
+            'Biztosan így szeretnéd rögzíteni a fuvart?'
+          );
+          if (!confirmed) return;
+        }
+      }
+
+      let savedTripId = editingId;
       if (editingId) {
         await updateDoc(doc(db, "trips", editingId), tripData);
       } else {
-        await addDoc(collection(db, "trips"), tripData);
+        const newTripRef = await addDoc(collection(db, "trips"), tripData);
+        savedTripId = newTripRef.id;
         if (activeCar) {
           await updateDoc(doc(db, "cars", activeCar.id), {
             lastKm: endKm,
@@ -3171,6 +3203,13 @@ window.saveCarEditModal = async function() {
           });
         }
       }
+
+      // Az újonnan mentett fuvar azonnal kerüljön a helyi listába is.
+      // Így nem kell megvárni a Firestore onSnapshot válaszát: a következő
+      // fuvar indulási címe és kilométere rögtön az előző érkezési adata lesz.
+      allTrips = allTrips.filter(t => t.id !== savedTripId);
+      allTrips.push(Object.assign({ id: savedTripId }, tripData));
+      window.allTrips = allTrips;
 
       resetTripForm();
     });
