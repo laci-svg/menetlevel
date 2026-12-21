@@ -554,6 +554,23 @@
 </div> <!-- Ez zárja be megfelelően az #adminSection-t! -->
 <!-- SOFŐR FELÜLET -->
 <div class="max-w-2xl mx-auto space-y-4" id="driverViewContainer">
+<!-- SOFŐR STATISZTIKAI KÁRTYA (MUNKANAPOK & SZABADNAPOK) -->
+<div class="bg-slate-900/90 border border-slate-800 p-4 rounded-2xl shadow-md space-y-2 backdrop-blur-md" id="driverStatsCard">
+<div class="flex justify-between items-center border-b border-slate-800 pb-2">
+<h3 class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Személyes Munkakör &amp; Keret</h3>
+<span class="text-[10px] text-sky-400 font-bold bg-sky-950 border border-sky-800 px-2 py-0.5 rounded-full">Aktuális Hónap</span>
+</div>
+<div class="grid grid-cols-2 gap-3 text-center">
+<div class="bg-slate-950 p-2.5 rounded-xl border border-slate-800">
+<span class="text-[10px] text-slate-400 block font-medium">Ebben a hónapban ledolgozott:</span>
+<strong class="text-sm font-extrabold text-orange-400 font-mono" id="driverWorkedDaysText">0 nap</strong>
+</div>
+<div class="bg-slate-950 p-2.5 rounded-xl border border-slate-800">
+<span class="text-[10px] text-slate-400 block font-medium">Hátralévő szabadnap keret:</span>
+<strong class="text-sm font-extrabold text-emerald-400 font-mono" id="driverVacationDaysText">0 nap</strong>
+</div>
+</div>
+</div>
 <div class="bg-slate-900/90 border border-slate-800 p-4 rounded-2xl shadow-md space-y-3 backdrop-blur-md" id="driverCarSection">
 <h3 class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Műszak és Jármű Kezelése</h3>
 <div class="space-y-3" id="carSelectContainer">
@@ -1197,8 +1214,6 @@ window.changeClosedShiftsMonth = function(direction) {
       listenToAnnouncements();
       listenToUsers();
       listenToAdminWall();
-      // Az SOS-figyelés csak admin jogosultságú fióknál indul, és nézetváltáskor nem indul újra.
-      listenToAdminSosAlerts();
     }
 
     let activeShift = null;
@@ -1629,16 +1644,6 @@ window.changeClosedShiftsMonth = function(direction) {
         Object.keys(roleListenerUnsubs).forEach(stopRoleListener);
         currentUser = null;
         currentUserData = null;
-        isAdminMode = false;
-        allTrips = [];
-        window.allTrips = allTrips;
-        allShifts = [];
-        allUsers = [];
-        allCars = [];
-        allAnnouncements = [];
-        allAdminWallPosts = [];
-        allAssignments = [];
-        activeShift = null;
         applyUserBackground('');
         document.getElementById('authScreen').classList.remove('hidden');
         document.getElementById('appScreen').classList.add('hidden');
@@ -1681,7 +1686,7 @@ window.changeClosedShiftsMonth = function(direction) {
     };
 
     function listenToGlobalSettings() {
-      replaceRoleListener('globalSettings', onSnapshot(doc(db, "settings", "global"), (docSnap) => {
+      onSnapshot(doc(db, "settings", "global"), (docSnap) => {
         if (docSnap.exists()) {
           globalSettings = docSnap.data();
         } else {
@@ -1693,7 +1698,7 @@ window.changeClosedShiftsMonth = function(direction) {
         [['companyInfoName','name'],['companyInfoAddress','address'],['companyInfoTax','tax'],['companyInfoBreakdown','breakdown'],['companyInfoExtra','extra']].forEach(([id,key]) => { const el=document.getElementById(id); if(el && document.activeElement!==el) el.value=ci[key]||''; });
         
         if (isAdminMode) renderCombinedAlerts();
-      }, (error) => reportFirestoreListenerError("settings/global", error)));
+      }, (error) => reportFirestoreListenerError("settings/global", error));
     }
 
     window.updateGlobalVignetteAlertDays = async function(val) {
@@ -1814,8 +1819,6 @@ window.changeClosedShiftsMonth = function(direction) {
 
     function listenToAnnouncements() {
       stopRoleListener('announcementsAdmin');
-      stopRoleListener('announcementsDriver');
-      // Régebbi kulcsok leállítása is, ha a nézet ugyanabban a munkamenetben régi állapotból vált.
       stopRoleListener('announcementsAll');
       stopRoleListener('announcementsMine');
       const publish = () => {
@@ -1829,17 +1832,21 @@ window.changeClosedShiftsMonth = function(direction) {
           publish();
         }, (error) => reportFirestoreListenerError("announcements", error)));
       } else {
-        // Egyetlen lekérdezés hozza le az általános, UID-ra vagy e-mail-címre címzett közleményeket.
-        const email = String(currentUser.email || '');
-        const targets = Array.from(new Set(['all', currentUser.uid, email, email.toLowerCase()].filter(Boolean)));
-        replaceRoleListener('announcementsDriver', onSnapshot(
-          query(collection(db, "announcements"), where("targetDrivers", "array-contains-any", targets)),
-          (snapshot) => {
-            allAnnouncements = snapshot.docs.map(d => Object.assign({ id: d.id }, d.data()));
-            publish();
-          },
-          (error) => reportFirestoreListenerError("announcements (sofőr)", error)
-        ));
+        // A sofőr csak az általános és a neki címzett közleményeket tölti le.
+        let general = new Map();
+        let personal = new Map();
+        const merge = () => {
+          allAnnouncements = Array.from(new Map([...general, ...personal]).values());
+          publish();
+        };
+        replaceRoleListener('announcementsAll', onSnapshot(query(collection(db, "announcements"), where("targetDrivers", "array-contains", "all")), (snapshot) => {
+          general = new Map(snapshot.docs.map(d => [d.id, Object.assign({ id: d.id }, d.data())]));
+          merge();
+        }, (error) => reportFirestoreListenerError("announcements (általános)", error)));
+        replaceRoleListener('announcementsMine', onSnapshot(query(collection(db, "announcements"), where("targetDrivers", "array-contains", currentUser.uid)), (snapshot) => {
+          personal = new Map(snapshot.docs.map(d => [d.id, Object.assign({ id: d.id }, d.data())]));
+          merge();
+        }, (error) => reportFirestoreListenerError("announcements (saját)", error)));
       }
     }
 
@@ -2087,6 +2094,8 @@ document.getElementById('modalAnnouncementConfirmBtn')?.addEventListener('click'
         updateShiftUI();
         renderTripsTable();
         renderDriverCarSelection();
+        renderDriverStats();
+
         if (isAdminMode) {
           renderCombinedAlerts();
           renderLiveCarKm();
@@ -2097,6 +2106,30 @@ document.getElementById('modalAnnouncementConfirmBtn')?.addEventListener('click'
           renderAdminStats();
         }
       }, (error) => reportFirestoreListenerError("shifts", error)));
+    }
+
+    function renderDriverStats() {
+      const workedDaysEl = document.getElementById('driverWorkedDaysText');
+      const vacationDaysEl = document.getElementById('driverVacationDaysText');
+      if (!workedDaysEl || !vacationDaysEl || !currentUser) return;
+
+      const now = new Date();
+      const currentMonthStr = now.toISOString().slice(0, 7);
+
+      let workedDaysVal = 0;
+
+      if (currentUserData && currentUserData.overrideWorkedDays !== undefined && currentUserData.overrideWorkedDays !== "") {
+        workedDaysVal = Number(currentUserData.overrideWorkedDays);
+      } else {
+        const myClosedAndActiveShifts = allShifts.filter(s => s.driverUid === currentUser.uid && s.startDate && s.startDate.startsWith(currentMonthStr));
+        const uniqueWorkedDates = new Set(myClosedAndActiveShifts.map(s => s.startDate));
+        workedDaysVal = uniqueWorkedDates.size;
+      }
+
+      workedDaysEl.textContent = workedDaysVal + " nap";
+
+      const totalQuota = currentUserData?.vacationDaysQuota !== undefined ? Number(currentUserData.vacationDaysQuota) : 20;
+      vacationDaysEl.textContent = totalQuota + " nap";
     }
 
     function updateShiftUI() {
@@ -2318,6 +2351,8 @@ document.getElementById('modalAnnouncementConfirmBtn')?.addEventListener('click'
           }
         }
 
+        renderDriverStats();
+
         if (isAdminMode) {
           applyCardVisibilityPermissions();
           renderAdminWallPosts();
@@ -2375,13 +2410,13 @@ document.getElementById('modalAnnouncementConfirmBtn')?.addEventListener('click'
     };
 
     function listenToCars() {
-      replaceRoleListener('cars', onSnapshot(collection(db, "cars"), (snapshot) => {
+      onSnapshot(collection(db, "cars"), (snapshot) => {
         allCars = snapshot.docs.map(d => Object.assign({ id: d.id }, d.data()));
         renderAdminCars();
         renderLiveCarKm();
         renderDriverCarSelection();
         if (isAdminMode) renderCombinedAlerts();
-      }, (error) => reportFirestoreListenerError("cars", error)));
+      }, (error) => reportFirestoreListenerError("cars", error));
     }
 
     window.setMassHUAnnualVignettes = async function() {
@@ -3124,6 +3159,36 @@ window.saveCarEditModal = async function() {
         driverEmail: currentUser.email,
         carPlate: activeShift.carPlate || 'Nincs megadva'
       };
+
+      // Új fuvarnál figyelmeztetés, ha az indulási cím és a kezdő km
+      // megegyezik a sofőr legutóbbi elmentett fuvarjának indulási adataival.
+      // A már betöltött allTrips listát használjuk, ezért ez nem indít új Firebase-lekérdezést.
+      if (!editingId) {
+        const previousTrips = (allTrips || []).filter(t =>
+          t && t.driverUid === currentUser.uid && t.id !== editingId &&
+          t.startLocation != null && t.startKm != null
+        );
+        previousTrips.sort((a, b) => {
+          const keyA = String(a.date || '') + ' ' + String(a.time || '');
+          const keyB = String(b.date || '') + ' ' + String(b.time || '');
+          return keyB.localeCompare(keyA);
+        });
+        const previousTrip = previousTrips[0];
+        const normalizeLocation = value => String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('hu-HU');
+        if (previousTrip &&
+            normalizeLocation(tripData.startLocation) !== '' &&
+            normalizeLocation(tripData.startLocation) === normalizeLocation(previousTrip.startLocation) &&
+            Number(tripData.startKm) === Number(previousTrip.startKm)) {
+          const confirmed = confirm(
+            '⚠️ Figyelem!\n\n' +
+            'Az új fuvar indulási címe és kezdő kilométeróra-állása megegyezik az előző fuvar indulási adataival.\n\n' +
+            'Előző indulás: ' + previousTrip.startLocation + ' – ' + previousTrip.startKm + ' km\n' +
+            'Most megadott indulás: ' + tripData.startLocation + ' – ' + tripData.startKm + ' km\n\n' +
+            'Biztosan így szeretnéd rögzíteni a fuvart?'
+          );
+          if (!confirmed) return;
+        }
+      }
 
       let savedTripId = editingId;
       if (editingId) {
@@ -4601,85 +4666,86 @@ window.saveDriverTripModalEdit = async function() {
 
     // ==========================================
 // 🚨 ADMIN: SOS RIASZTÁSOK VALÓS IDEJŰ FIGYELÉSE
-// Csak admin jogosultságú, bejelentkezett fióknál fut.
 // ==========================================
-function listenToAdminSosAlerts() {
-  const email = String(currentUser?.email || '').toLowerCase();
-  const isMaster = email === MASTER_SUPER_ADMIN_EMAIL.toLowerCase();
-  const canMonitor = !!currentUser && (currentUserData?.role === 'admin' || currentUserData?.isSuperAdmin === true || isMaster);
+function initAdminSosListener() {
+  if (typeof db === 'undefined' || !db.collection) return;
 
-  if (!canMonitor) {
-    stopRoleListener('sosAlerts');
-    const container = document.getElementById('adminSosContainer');
-    const listElem = document.getElementById('adminSosList');
-    const countBadge = document.getElementById('sosBadgeCount');
-    if (container) container.classList.add('hidden');
-    if (listElem) listElem.innerHTML = '';
-    if (countBadge) countBadge.textContent = '0';
-    return;
-  }
-
-  // Ha már fut az adott bejelentkezéshez tartozó figyelő, nem indítunk másodikat nézetváltáskor.
-  if (typeof roleListenerUnsubs.sosAlerts === 'function') return;
-
-  replaceRoleListener('sosAlerts', onSnapshot(
-    query(collection(db, 'sos_alerts'), where('status', '==', 'PENDING')),
-    (snapshot) => {
+  // Figyeljük az aktív (PENDING) riasztásokat a Firestore-ban
+  db.collection('sos_alerts')
+    .where('status', '==', 'PENDING')
+    .onSnapshot((snapshot) => {
       const container = document.getElementById('adminSosContainer');
       const listElem = document.getElementById('adminSosList');
       const countBadge = document.getElementById('sosBadgeCount');
+
       if (!container || !listElem) return;
 
+      // Ha nincs aktív riasztás, elrejtjük a kártyát
       if (snapshot.empty) {
         container.classList.add('hidden');
         listElem.innerHTML = '';
-        if (countBadge) countBadge.textContent = '0';
         return;
       }
 
+      // Ha van aktív riasztás, megjelenítjük a dobozt
       container.classList.remove('hidden');
       if (countBadge) countBadge.textContent = snapshot.docs.length;
-      listElem.innerHTML = snapshot.docs.map((alertDoc) => {
-        const data = alertDoc.data();
-        const id = alertDoc.id;
+
+      let html = '';
+      snapshot.docs.forEach((doc) => {
+        const data = doc.data();
+        const id = doc.id;
         const timeStr = data.timestamp ? new Date(data.timestamp).toLocaleTimeString('hu-HU', { hour: '2-digit', minute: '2-digit' }) : '';
-        const safeName = escapeHtml(data.driverName || 'Sofőr');
-        const safeReason = escapeHtml(data.reason || 'SOS');
-        const safeNote = escapeHtml(data.note || '');
-        const safeMapsUrl = /^https:\/\//i.test(String(data.mapsUrl || '')) ? String(data.mapsUrl) : '';
-        return `
+
+        html += `
           <div class="bg-slate-900/90 border border-red-500/50 rounded-xl p-3 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
             <div class="space-y-1">
               <div class="flex items-center gap-2">
-                <span class="font-extrabold text-white text-sm">👤 ${safeName}</span>
-                <span class="bg-red-500/20 text-red-300 text-[10px] font-bold px-2 py-0.5 rounded-lg border border-red-500/40">${safeReason}</span>
+                <span class="font-extrabold text-white text-sm">👤 ${data.driverName || 'Sofőr'}</span>
+                <span class="bg-red-500/20 text-red-300 text-[10px] font-bold px-2 py-0.5 rounded-lg border border-red-500/40">${data.reason || 'SOS'}</span>
                 <span class="text-slate-400 text-xs">${timeStr}</span>
               </div>
-              ${safeNote ? `<p class="text-xs text-slate-300 italic">" ${safeNote} "</p>` : ''}
+              ${data.note ? `<p class="text-xs text-slate-300 italic">" ${data.note} "</p>` : ''}
             </div>
+
             <div class="flex items-center gap-2 w-full sm:w-auto justify-end">
-              ${safeMapsUrl ? `<a href="${safeMapsUrl}" target="_blank" rel="noopener noreferrer" class="bg-blue-600/80 hover:bg-blue-600 text-white font-bold text-xs px-3 py-1.5 rounded-lg flex items-center gap-1 transition">📍 GPS Térkép</a>` : ''}
-              <button onclick="window.resolveSosAlert('${id}')" class="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-3 py-1.5 rounded-lg flex items-center gap-1 transition">✓ Megoldva / Lezárás</button>
+              ${data.mapsUrl ? `
+                <a href="${data.mapsUrl}" target="_blank" class="bg-blue-600/80 hover:bg-blue-600 text-white font-bold text-xs px-3 py-1.5 rounded-lg flex items-center gap-1 transition">
+                  📍 GPS Térkép
+                </a>
+              ` : ''}
+
+              <button onclick="window.resolveSosAlert('${id}')" class="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-3 py-1.5 rounded-lg flex items-center gap-1 transition">
+                ✓ Megoldva / Lezárás
+              </button>
             </div>
-          </div>`;
-      }).join('');
-    },
-    (error) => reportFirestoreListenerError('sos_alerts', error)
-  ));
+          </div>
+        `;
+      });
+
+      listElem.innerHTML = html;
+    }, (error) => reportFirestoreListenerError("sos_alerts", error));
 }
 
-// SOS riasztás lezárása az admin által – a Firebase v10 moduláris API-jával.
-window.resolveSosAlert = async function(alertId) {
+// SOS Riasztás lezárása az Admin által
+window.resolveSosAlert = function(alertId) {
   if (!hasActionPermission('manage_sos_alerts')) return alert('Nincs jogosultságod az SOS riasztások kezeléséhez!');
-  if (!confirm('Biztosan lezárod ezt az SOS riasztást?')) return;
-  try {
-    await updateDoc(doc(db, 'sos_alerts', alertId), { status: 'RESOLVED', resolvedAt: new Date().toISOString() });
-  } catch (e) {
-    console.error('Hiba az SOS lezárásakor:', e);
-    alert('Nem sikerült lezárni az SOS riasztást: ' + (e?.message || e));
+  if (!confirm("Biztosan lezárod ezt az SOS riasztást?")) return;
+
+  if (typeof db !== 'undefined' && db.collection) {
+    db.collection('sos_alerts').doc(alertId).update({
+      status: 'RESOLVED',
+      resolvedAt: new Date().toISOString()
+    }).catch(e => console.error("Hiba az SOS lezárásakor:", e));
   }
 };
 
+// Automatikus indítás az oldal betöltésekor
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initAdminSosListener);
+} else {
+  initAdminSosListener();
+}
     // ==========================================
     // 🛠️ SZERVÍZTÖRTÉNET LOGIKA (Mentés, Szerkesztés, PDF)
     // ==========================================
